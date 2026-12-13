@@ -1,4 +1,6 @@
+import re
 import time
+import hashlib
 import asyncio
 from datetime import datetime
 import streamlit as st
@@ -16,6 +18,10 @@ if "mensajes" not in st.session_state:
     st.session_state.mensajes = []
 if "bitacora" not in st.session_state:
     st.session_state.bitacora = []
+if "ultimo_audio_hash" not in st.session_state:
+    st.session_state.ultimo_audio_hash = None
+if "audio_respuesta_bytes" not in st.session_state:
+    st.session_state.audio_respuesta_bytes = None
 
 client = Groq(api_key=st.secrets["GROQ_API_KEY"])
 
@@ -27,7 +33,6 @@ with st.sidebar:
     st.caption("PDS 01N25 (8339845) | F.U. San Mateo")
     st.divider()
 
-    # Selector de modo: Automático (Orquestador) o Manual (Agente específico)
     modo_enrutamiento = st.radio(
         "Modo de Orquestación (Capa 2):",
         ["Automático (Orquestador JARVIS)", "Selección Manual de Agente"]
@@ -45,20 +50,28 @@ with st.sidebar:
     orden_input = st.slider("Orden del filtro [AG-03]:", min_value=1, max_value=10, value=4)
 
     st.divider()
-    # Control para la demostración en vivo de señal degradada/ruidosa
     simular_ruido = st.checkbox("⚠️ Simular señal degradada / bajo SNR", value=False)
     voz_seleccionada = st.selectbox(
         "Voz de síntesis (edge-tts):",
         ["es-CO-GonzaloNeural", "es-CO-SalomeNeural", "es-MX-JorgeNeural"]
     )
 
+    if st.button("🗑️ Limpiar historial de consola"):
+        st.session_state.mensajes = []
+        st.session_state.audio_respuesta_bytes = None
+        st.rerun()
+
 # ==============================================================================
 # FUNCIÓN AUXILIAR: SÍNTESIS DE VOZ (TEXT-TO-SPEECH)
 # ==============================================================================
-async def generar_audio_tts(texto: str, voz: str, ruta: str = "salida_jarvis.mp3"):
-    texto_limpio = texto.replace("*", "").replace("#", "").replace("`", "").replace("$", "")
+async def generar_audio_tts_bytes(texto: str, voz: str, ruta: str = "salida_jarvis.mp3") -> bytes:
+    # Limpiar símbolos markdown y LaTeX para que la lectura por voz sea natural
+    texto_limpio = re.sub(r"\\text\{([^}]*)\}", r"\1", texto)
+    texto_limpio = texto_limpio.replace("*", "").replace("#", "").replace("`", "").replace("$", "").replace("\\", "")
     comunicador = edge_tts.Communicate(texto_limpio, voz)
     await comunicador.save(ruta)
+    with open(ruta, "rb") as f:
+        return f.read()
 
 def registrar_evento(canal: str, agente: str, estado: str, latencia_ms: float, detalle: str):
     st.session_state.bitacora.append({
@@ -95,7 +108,6 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# Pestañas para organizar la demo en vivo frente al docente
 tab_consola, tab_catalogo, tab_metricas = st.tabs([
     "🎙️ Consola de Operaciones (Voz y Texto)",
     "📋 Catálogo de Agentes (Capa 3)",
@@ -112,37 +124,30 @@ with tab_consola:
     with col_texto:
         texto_in = st.chat_input("Escribe tu consulta (ej. 'Calcula el espectro FFT' o 'Diseña un filtro pasa bajas')...")
 
-    # Mostrar historial de conversación
-    for msg in st.session_state.mensajes:
-        with st.chat_message(msg["role"]):
-            if "agente" in msg:
-                st.caption(f"Módulo activo: **{msg['agente']}** | Estado: `{msg['estado']}`")
-            st.write(msg["content"])
-            if msg.get("grafica"):
-                g = msg["grafica"]
-                df_plot = pd.DataFrame({"Frecuencia (Hz)": g["x"], "Magnitud": g["y"]}).set_index("Frecuencia (Hz)")
-                st.line_chart(df_plot)
-
-    # Procesamiento de nueva entrada
+    # Detectar si entró un AUDIO NUEVO (evita el bucle infinito al recargar)
     entrada_procesada = None
     canal_usado = None
     t_inicio = time.perf_counter()
 
     if audio_in is not None:
-        canal_usado = "Voz (WAV -> Whisper)"
-        with st.spinner("Capa 1: Muestreando y transcribiendo señal de voz..."):
-            transcripcion = client.audio.transcriptions.create(
-                file=("voz_usuario.wav", audio_in.read()),
-                model="whisper-large-v3-turbo",
-                language="es"
-            )
-            entrada_procesada = transcripcion.text.strip()
+        bytes_audio = audio_in.getvalue()
+        hash_actual = hashlib.md5(bytes_audio).hexdigest()
+        if hash_actual != st.session_state.ultimo_audio_hash:
+            st.session_state.ultimo_audio_hash = hash_actual
+            canal_usado = "Voz (WAV -> Whisper)"
+            with st.spinner("Capa 1: Muestreando y transcribiendo señal de voz..."):
+                transcripcion = client.audio.transcriptions.create(
+                    file=("voz_usuario.wav", bytes_audio),
+                    model="whisper-large-v3-turbo",
+                    language="es"
+                )
+                entrada_procesada = transcripcion.text.strip()
     elif texto_in:
         canal_usado = "Texto (Consola)"
         entrada_procesada = texto_in.strip()
 
+    # Procesar la entrada únicamente si es nueva
     if entrada_procesada:
-        # 1. Validación de Capa 1 (Acondicionamiento y detección de ruido/degradación)
         if simular_ruido or len(entrada_procesada) < 3:
             latencia = (time.perf_counter() - t_inicio) * 1000
             msg_error = (
@@ -155,38 +160,49 @@ with tab_consola:
                 "agente": "Capa 1: Filtro de Acondicionamiento", "estado": "RECHAZADO_BAJO_SNR"
             })
             registrar_evento(canal_usado, "Capa 1 (Filtro)", "ERROR_SNR", latencia, entrada_procesada)
-            asyncio.run(generar_audio_tts("Alerta en capa de ingesta. Señal degradada o con bajo SNR. Repita la consulta.", voz_seleccionada))
-            st.audio("salida_jarvis.mp3", format="audio/mp3", autoplay=True)
-            st.rerun()
+            st.session_state.audio_respuesta_bytes = asyncio.run(
+                generar_audio_tts_bytes("Alerta en capa de ingesta. Señal degradada o con bajo SNR. Repita la consulta.", voz_seleccionada)
+            )
+        else:
+            st.session_state.mensajes.append({"role": "user", "content": entrada_procesada})
+            with st.spinner("Capa 2 y 3: Enrutando y procesando en agente especializado..."):
+                if modo_enrutamiento == "Automático (Orquestador JARVIS)":
+                    agente_destino = enrutar_intencion(client, entrada_procesada)
+                else:
+                    agente_destino = agente_manual
 
-        # 2. Capa 2: Enrutamiento Central
-        st.session_state.mensajes.append({"role": "user", "content": entrada_procesada})
-        with st.spinner("Capa 2 y 3: Enrutando y procesando en agente especializado..."):
-            if modo_enrutamiento == "Automático (Orquestador JARVIS)":
-                agente_destino = enrutar_intencion(client, entrada_procesada)
-            else:
-                agente_destino = agente_manual
+                params = {"fs": fs_input, "f0": f0_input, "fc": fc_input, "orden": orden_input}
+                resultado = ejecutar_agente(client, agente_destino, entrada_procesada, params)
 
-            # 3. Capa 3: Ejecución del Agente Especializado
-            params = {"fs": fs_input, "f0": f0_input, "fc": fc_input, "orden": orden_input}
-            resultado = ejecutar_agente(client, agente_destino, entrada_procesada, params)
+                st.session_state.audio_respuesta_bytes = asyncio.run(
+                    generar_audio_tts_bytes(resultado["respuesta"], voz_seleccionada)
+                )
+                latencia_total = (time.perf_counter() - t_inicio) * 1000
 
-            # 4. Síntesis de Voz (Salida dual)
-            asyncio.run(generar_audio_tts(resultado["respuesta"], voz_seleccionada))
-            latencia_total = (time.perf_counter() - t_inicio) * 1000
+                st.session_state.mensajes.append({
+                    "role": "assistant",
+                    "content": resultado["respuesta"],
+                    "agente": resultado["agente"],
+                    "estado": resultado["estado"],
+                    "grafica": resultado["grafica"]
+                })
+                registrar_evento(canal_usado, resultado["agente"], resultado["estado"], latencia_total, entrada_procesada)
 
-            st.session_state.mensajes.append({
-                "role": "assistant",
-                "content": resultado["respuesta"],
-                "agente": resultado["agente"],
-                "estado": resultado["estado"],
-                "grafica": resultado["grafica"]
-            })
-            registrar_evento(canal_usado, resultado["agente"], resultado["estado"], latencia_total, entrada_procesada)
+    # Reproducir la última respuesta de voz generada (solo se reproduce una vez por turno)
+    if st.session_state.audio_respuesta_bytes:
+        st.audio(st.session_state.audio_respuesta_bytes, format="audio/mp3", autoplay=True)
+        st.session_state.audio_respuesta_bytes = None
 
-        # Reproducir voz y refrescar interfaz
-        st.audio("salida_jarvis.mp3", format="audio/mp3", autoplay=True)
-        st.rerun()
+    # Renderizar historial completo de la sesión
+    for msg in st.session_state.mensajes:
+        with st.chat_message(msg["role"]):
+            if "agente" in msg:
+                st.caption(f"Módulo activo: **{msg['agente']}** | Estado: `{msg['estado']}`")
+            st.write(msg["content"])
+            if msg.get("grafica"):
+                g = msg["grafica"]
+                df_plot = pd.DataFrame({"Frecuencia (Hz)": g["x"], "Magnitud": g["y"]}).set_index("Frecuencia (Hz)")
+                st.line_chart(df_plot)
 
 # ==============================================================================
 # PESTAÑA 2: CATÁLOGO E INVENTARIO DE AGENTES (ENTREGABLE 2)
