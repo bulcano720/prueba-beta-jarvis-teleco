@@ -1,4 +1,3 @@
-import json
 import numpy as np
 from scipy import signal
 from groq import Groq
@@ -33,11 +32,35 @@ CATALOGO_AGENTES = {
     }
 }
 
+def obtener_modelo_activo(client: Groq) -> str:
+    """Detecta automáticamente un modelo Llama activo en la API de Groq para evitar NotFoundError."""
+    try:
+        modelos = [m.id for m in client.models.list().data]
+        preferidos = [
+            "llama-3.3-70b-versatile",
+            "llama3-70b-8192",
+            "llama3-8b-8192",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "qwen-qwq-32b",
+            "gemma2-9b-it"
+        ]
+        for p in preferidos:
+            if p in modelos:
+                return p
+        # Si ninguno de la lista está, toma el primer modelo de chat disponible (excluyendo whisper/tts)
+        for m in modelos:
+            if "whisper" not in m.lower() and "tts" not in m.lower() and "guard" not in m.lower():
+                return m
+    except Exception:
+        pass
+    return "llama-3.3-70b-versatile"
+
 # ==============================================================================
 # CAPA 2: ORQUESTADOR CENTRAL (ENRUTAMIENTO DE INTENCIÓN)
 # ==============================================================================
 def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
     """Clasifica la señal de entrada y decide qué agente especializado debe atenderla."""
+    modelo_chat = obtener_modelo_activo(client)
     prompt_router = (
         "Eres el módulo enrutador del núcleo JARVIS para Procesamiento Digital de Señales. "
         "Clasifica la consulta del usuario en EXACTAMENTE una de estas tres claves:\n"
@@ -47,7 +70,7 @@ def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
         "Responde ÚNICAMENTE con el nombre exacto de la clave, sin texto adicional."
     )
     res = client.chat.completions.create(
-        model="llama-3.1-8b-instant",
+        model=modelo_chat,
         messages=[
             {"role": "system", "content": prompt_router},
             {"role": "user", "content": texto_entrada}
@@ -56,8 +79,9 @@ def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
         max_tokens=40
     )
     seleccion = res.choices[0].message.content.strip()
-    if seleccion in CATALOGO_AGENTES:
-        return seleccion
+    for clave in CATALOGO_AGENTES:
+        if clave in seleccion or seleccion in clave:
+            return clave
     return "AG-01: Investigador PDS"
 
 # ==============================================================================
@@ -66,10 +90,10 @@ def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
 def ejecutar_agente(client: Groq, agente_key: str, consulta: str, params_extra: dict = None) -> dict:
     """
     Ejecuta el agente seleccionado bajo un contrato estándar de entrada/salida.
-    Retorna: dict con estado, agente_usado, respuesta_texto y datos_grafica (si aplica).
     """
     params_extra = params_extra or {}
     datos_grafica = None
+    modelo_chat = obtener_modelo_activo(client)
 
     # --- Lógica DSP determinística de apoyo para AG-02 (Espectral) ---
     contexto_dsp = ""
@@ -127,7 +151,7 @@ def ejecutar_agente(client: Groq, agente_key: str, consulta: str, params_extra: 
     }
 
     respuesta_llm = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
+        model=modelo_chat,
         messages=[
             {
                 "role": "system",
