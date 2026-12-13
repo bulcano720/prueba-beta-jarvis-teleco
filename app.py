@@ -1,5 +1,6 @@
 import re
 import time
+import base64
 import hashlib
 import asyncio
 from datetime import datetime
@@ -10,9 +11,52 @@ from groq import Groq
 from jarvis_core import CATALOGO_AGENTES, enrutar_intencion, ejecutar_agente
 
 # ==============================================================================
-# CONFIGURACIÓN DE PÁGINA Y ESTADO DE SESIÓN (CAPA 4 - OBSERVABILIDAD)
+# CONFIGURACIÓN DE PÁGINA Y AVATARES PERSONALIZADOS (SVG ANIMADO + OPERADOR)
 # ==============================================================================
-st.set_page_config(page_title="JARVIS | Núcleo PDS 01N25", page_icon="🎙️", layout="wide")
+st.set_page_config(page_title="JARVIS | Núcleo PDS 01N25", page_icon="🔵", layout="wide")
+
+# SVG animado: Mini-orbe pulsante idéntico al núcleo superior de JARVIS
+SVG_ORBE_JARVIS = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <defs>
+    <radialGradient id="jarvisGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="35%" stop-color="#00f2fe"/>
+      <stop offset="75%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </radialGradient>
+  </defs>
+  <circle cx="50" cy="50" r="46" fill="#090d16"/>
+  <circle cx="50" cy="50" r="34" fill="none" stroke="#00f2fe" stroke-width="2" opacity="0.6">
+    <animate attributeName="r" values="30;44;30" dur="2s" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0.8;0.1;0.8" dur="2s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="50" cy="50" r="30" fill="url(#jarvisGrad)">
+    <animate attributeName="r" values="27;33;27" dur="2s" repeatCount="indefinite"/>
+  </circle>
+</svg>
+""".strip()
+
+# SVG amigable: Operador / Ingeniero con diadema de telecomunicaciones
+SVG_OPERADOR = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <rect width="100" height="100" rx="50" fill="#0f172a"/>
+  <circle cx="50" cy="50" r="46" fill="none" stroke="#38bdf8" stroke-width="2.5" opacity="0.7"/>
+  <!-- Arco de diadema -->
+  <path d="M26 50 A24 24 0 0 1 74 50" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+  <!-- Auriculares -->
+  <rect x="20" y="44" width="8" height="16" rx="4" fill="#00f2fe"/>
+  <rect x="72" y="44" width="8" height="16" rx="4" fill="#00f2fe"/>
+  <!-- Cabeza y hombros amigables -->
+  <circle cx="50" cy="45" r="13" fill="#e2e8f0"/>
+  <path d="M30 78 C30 64, 70 64, 70 78" fill="#38bdf8"/>
+  <!-- Micrófono de diadema -->
+  <path d="M74 56 Q68 66 56 64" fill="none" stroke="#00f2fe" stroke-width="2.5" stroke-linecap="round"/>
+</svg>
+""".strip()
+
+AVATAR_JARVIS = "data:image/svg+xml;base64," + base64.b64encode(SVG_ORBE_JARVIS.encode("utf-8")).decode("utf-8")
+AVATAR_USUARIO = "data:image/svg+xml;base64," + base64.b64encode(SVG_OPERADOR.encode("utf-8")).decode("utf-8")
 
 if "mensajes" not in st.session_state:
     st.session_state.mensajes = []
@@ -65,7 +109,6 @@ with st.sidebar:
 # FUNCIÓN AUXILIAR: SÍNTESIS DE VOZ (TEXT-TO-SPEECH)
 # ==============================================================================
 async def generar_audio_tts_bytes(texto: str, voz: str, ruta: str = "salida_jarvis.mp3") -> bytes:
-    # Limpiar símbolos markdown y LaTeX para que la lectura por voz sea natural
     texto_limpio = re.sub(r"\\text\{([^}]*)\}", r"\1", texto)
     texto_limpio = texto_limpio.replace("*", "").replace("#", "").replace("`", "").replace("$", "").replace("\\", "")
     comunicador = edge_tts.Communicate(texto_limpio, voz)
@@ -84,7 +127,7 @@ def registrar_evento(canal: str, agente: str, estado: str, latencia_ms: float, d
     })
 
 # ==============================================================================
-# ENCABEZADO VISUAL CON ORBE ANIMADO ESTILO JARVIS
+# ENCABEZADO VISUAL Y ESTILOS PERSONALIZADOS DEL CHAT JARVIS
 # ==============================================================================
 st.markdown("""
 <style>
@@ -99,6 +142,21 @@ st.markdown("""
     0% { transform: scale(0.94); box-shadow: 0 0 15px #00f2fe; }
     50% { transform: scale(1.06); box-shadow: 0 0 40px #00f2fe, 0 0 65px #38bdf8; }
     100% { transform: scale(0.94); box-shadow: 0 0 15px #00f2fe; }
+}
+/* Estilizar las burbujas de chat y los avatares */
+[data-testid="stChatMessage"] {
+    background-color: rgba(15, 23, 42, 0.65);
+    border: 1px solid rgba(56, 189, 248, 0.25);
+    border-radius: 14px;
+    padding: 14px 18px;
+    margin-bottom: 10px;
+}
+[data-testid="stChatMessageAvatarUser"] img,
+[data-testid="stChatMessageAvatarAssistant"] img {
+    border-radius: 50% !important;
+    box-shadow: 0 0 12px rgba(0, 242, 254, 0.65);
+    width: 38px !important;
+    height: 38px !important;
 }
 </style>
 <div class="jarvis-container">
@@ -124,7 +182,6 @@ with tab_consola:
     with col_texto:
         texto_in = st.chat_input("Escribe tu consulta (ej. 'Calcula el espectro FFT' o 'Diseña un filtro pasa bajas')...")
 
-    # Detectar si entró un AUDIO NUEVO (evita el bucle infinito al recargar)
     entrada_procesada = None
     canal_usado = None
     t_inicio = time.perf_counter()
@@ -146,7 +203,6 @@ with tab_consola:
         canal_usado = "Texto (Consola)"
         entrada_procesada = texto_in.strip()
 
-    # Procesar la entrada únicamente si es nueva
     if entrada_procesada:
         if simular_ruido or len(entrada_procesada) < 3:
             latencia = (time.perf_counter() - t_inicio) * 1000
@@ -188,14 +244,14 @@ with tab_consola:
                 })
                 registrar_evento(canal_usado, resultado["agente"], resultado["estado"], latencia_total, entrada_procesada)
 
-    # Reproducir la última respuesta de voz generada (solo se reproduce una vez por turno)
     if st.session_state.audio_respuesta_bytes:
         st.audio(st.session_state.audio_respuesta_bytes, format="audio/mp3", autoplay=True)
         st.session_state.audio_respuesta_bytes = None
 
-    # Renderizar historial completo de la sesión
+    # Renderizar historial con los avatares personalizados (Operador y Orbe Pulsante JARVIS)
     for msg in st.session_state.mensajes:
-        with st.chat_message(msg["role"]):
+        avatar_actual = AVATAR_USUARIO if msg["role"] == "user" else AVATAR_JARVIS
+        with st.chat_message(msg["role"], avatar=avatar_actual):
             if "agente" in msg:
                 st.caption(f"Módulo activo: **{msg['agente']}** | Estado: `{msg['estado']}`")
             st.write(msg["content"])
