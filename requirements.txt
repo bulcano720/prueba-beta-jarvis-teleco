@@ -1,0 +1,6 @@
+streamlit>=1.40.0
+groq
+edge-tts
+numpy
+scipy
+pandas
