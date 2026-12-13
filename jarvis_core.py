@@ -32,7 +32,7 @@ CATALOGO_AGENTES = {
     }
 }
 
-def consultar_llm_seguro(client: Groq, mensajes: list, max_tokens: int = 500, temperature: float = 0.3) -> str:
+def consultar_llm_seguro(client: Groq, mensajes: list, max_tokens: int = 900, temperature: float = 0.3) -> str:
     """
     Ejecuta la petición de chat probando automáticamente los modelos activos en Groq
     y descartando modelos de audio, embeddings o incompatibles.
@@ -42,11 +42,9 @@ def consultar_llm_seguro(client: Groq, mensajes: list, max_tokens: int = 500, te
     except Exception:
         disponibles = []
 
-    # Filtrar solo modelos de lenguaje conversacional
     excluidos = ("whisper", "tts", "guard", "embed", "rerank", "vision", "audio", "safeguard")
     candidatos_api = [m for m in disponibles if not any(x in m.lower() for x in excluidos)]
 
-    # Priorizar modelos Llama / Qwen / Gemma / GPT-OSS conocidos
     prioritarios = [
         "llama-3.3-70b-versatile",
         "meta-llama/llama-4-scout-17b-16e-instruct",
@@ -84,16 +82,28 @@ def consultar_llm_seguro(client: Groq, mensajes: list, max_tokens: int = 500, te
     raise RuntimeError(f"Ningún modelo de chat en Groq pudo responder. Último detalle: {ultimo_error}")
 
 # ==============================================================================
-# CAPA 2: ORQUESTADOR CENTRAL (ENRUTAMIENTO DE INTENCIÓN)
+# CAPA 2: ORQUESTADOR CENTRAL (ENRUTAMIENTO DE INTENCIÓN + CORRECCIÓN FONÉTICA)
 # ==============================================================================
 def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
     """Clasifica la señal de entrada y decide qué agente especializado debe atenderla."""
+    texto_lower = texto_entrada.lower()
+
+    # Reglas determinísticas rápidas para errores fonéticos comunes de transcripción por voz
+    palabras_espectral = ("nyquist", "nitzke", "nisqvi", "nikis", "fft", "fourier", "espectro", "muestreo", "aliasing", "señal actual")
+    palabras_filtros = ("filtro", "pasa bajas", "pasa altas", "pasa banda", "butterworth", "fir", "iir", "frecuencia de corte")
+
+    if any(p in texto_lower for p in palabras_filtros):
+        return "AG-03: Diseñador de Filtros Digitales"
+    if any(p in texto_lower for p in palabras_espectral):
+        return "AG-02: Analizador Espectral (FFT/Nyquist)"
+
     prompt_router = (
         "Eres el módulo enrutador del núcleo JARVIS para Procesamiento Digital de Señales. "
-        "Clasifica la consulta del usuario en EXACTAMENTE una de estas tres claves:\n"
-        "- 'AG-02: Analizador Espectral (FFT/Nyquist)' -> si habla de Fourier, FFT, frecuencia, muestreo, Nyquist, aliasing, espectro o armónicos.\n"
-        "- 'AG-03: Diseñador de Filtros Digitales' -> si habla de filtros, pasa bajas, pasa altas, pasa banda, FIR, IIR, Butterworth, Chebyshev, corte o atenuación.\n"
-        "- 'AG-01: Investigador PDS' -> para cualquier otra consulta teórica, definiciones, transformada Z, Laplace, cuantización o investigación general.\n"
+        "Ten en cuenta que la entrada puede venir de reconocimiento de voz con errores fonéticos (ej. 'Nitzke' o 'Nisqvi' = Nyquist). "
+        "Clasifica la consulta en EXACTAMENTE una de estas tres claves:\n"
+        "- 'AG-02: Analizador Espectral (FFT/Nyquist)' -> Fourier, FFT, frecuencia, muestreo, Nyquist, aliasing, espectro o analizar señal.\n"
+        "- 'AG-03: Diseñador de Filtros Digitales' -> filtros, pasa bajas/altas/banda, FIR, IIR, Butterworth, corte o atenuación.\n"
+        "- 'AG-01: Investigador PDS' -> definiciones teóricas generales, transformada Z, Laplace o cuantización.\n"
         "Responde ÚNICAMENTE con el nombre exacto de la clave, sin texto adicional."
     )
     seleccion = consultar_llm_seguro(
@@ -102,7 +112,7 @@ def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
             {"role": "system", "content": prompt_router},
             {"role": "user", "content": texto_entrada}
         ],
-        max_tokens=45,
+        max_tokens=50,
         temperature=0.0
     )
     for clave in CATALOGO_AGENTES:
@@ -120,58 +130,59 @@ def ejecutar_agente(client: Groq, agente_key: str, consulta: str, params_extra: 
     params_extra = params_extra or {}
     datos_grafica = None
 
+    fs = params_extra.get("fs", 1000.0)
+    f0 = params_extra.get("f0", 120.0)
+    fc = params_extra.get("fc", 150.0)
+    orden = params_extra.get("orden", 4)
+    nyquist = fs / 2.0
+    hay_aliasing = f0 > nyquist
+
+    # Telemetría base disponible para todos los agentes
+    contexto_dsp = (
+        f"\n[PARÁMETROS ACTIVOS EN PANEL JARVIS]: fs={fs} Hz, f0={f0} Hz, "
+        f"Frecuencia de Nyquist={nyquist} Hz, fc={fc} Hz, Orden filtro={orden}, "
+        f"Estado Nyquist={'ALIASING DETECTADO (f0 > fs/2)' if hay_aliasing else 'CUMPLE NYQUIST (f0 <= fs/2)'}."
+    )
+
     # --- Lógica DSP determinística de apoyo para AG-02 (Espectral) ---
-    contexto_dsp = ""
     if agente_key == "AG-02: Analizador Espectral (FFT/Nyquist)":
-        fs = params_extra.get("fs", 1000.0)
-        f0 = params_extra.get("f0", 120.0)
-        nyquist = fs / 2.0
-        hay_aliasing = f0 > nyquist
         t = np.linspace(0, 0.1, int(fs * 0.1), endpoint=False)
         x = np.sin(2 * np.pi * f0 * t) + 0.3 * np.random.normal(size=len(t))
         fft_vals = np.abs(np.fft.rfft(x)) / len(x)
         freqs = np.fft.rfftfreq(len(x), 1.0 / fs)
         datos_grafica = {"tipo": "espectro", "x": freqs, "y": fft_vals, "fs": fs, "f0": f0}
-        contexto_dsp = (
-            f"\n[DATOS TELEMETRÍA DSP CALCULADOS]: Frecuencia de muestreo fs={fs} Hz, "
-            f"Frecuencia fundamental f0={f0} Hz, Frecuencia de Nyquist={nyquist} Hz, "
-            f"¿Existe Aliasing?: {'SÍ (f0 > fs/2)' if hay_aliasing else 'NO (cumple Nyquist)'}."
-        )
+        contexto_dsp += " [GRÁFICA FFT GENERADA EN CONSOLA]."
 
     # --- Lógica DSP determinística de apoyo para AG-03 (Filtros) ---
     elif agente_key == "AG-03: Diseñador de Filtros Digitales":
-        fs = params_extra.get("fs", 1000.0)
-        fc = params_extra.get("fc", 150.0)
-        orden = params_extra.get("orden", 4)
-        if fc >= fs / 2.0:
+        if fc >= nyquist:
             return {
                 "estado": "ERROR_PARAMETRO_NYQUIST",
                 "agente": agente_key,
-                "respuesta": f"Error de acondicionamiento en {agente_key}: La frecuencia de corte ({fc} Hz) supera o iguala el límite de Nyquist ({fs/2} Hz). Ajuste fc < fs/2.",
+                "respuesta": f"Error de acondicionamiento en {agente_key}: La frecuencia de corte ({fc} Hz) supera o iguala el límite de Nyquist ({nyquist} Hz). Ajuste fc < fs/2.",
                 "grafica": None
             }
-        b, a = signal.butter(orden, fc / (fs / 2.0), btype='low')
+        b, a = signal.butter(orden, fc / nyquist, btype='low')
         w, h = signal.freqz(b, a, fs=fs)
         mag_db = 20 * np.log10(np.maximum(np.abs(h), 1e-10))
         datos_grafica = {"tipo": "filtro", "x": w, "y": mag_db, "fc": fc, "orden": orden}
-        contexto_dsp = (
-            f"\n[DATOS SÍNTESIS FILTRO IIR BUTTERWORTH]: Orden={orden}, fs={fs} Hz, "
-            f"Frecuencia de corte fc={fc} Hz. Coeficientes b={np.round(b, 4).tolist()}, a={np.round(a, 4).tolist()}."
+        contexto_dsp += (
+            f"\n[SÍNTESIS FILTRO IIR BUTTERWORTH]: Coeficientes b={np.round(b, 4).tolist()}, "
+            f"a={np.round(a, 4).tolist()}. [GRÁFICA RESPUESTA EN FRECUENCIA GENERADA]."
         )
 
-    # --- Prompts especializados por identidad de agente ---
     perfiles = {
         "AG-01: Investigador PDS": (
             "Eres el Agente Investigador (AG-01) dentro del sistema JARVIS de la Fundación Universitaria San Mateo. "
-            "Explica conceptos de Procesamiento Digital de Señales con rigor académico, claridad estructural y ejemplos prácticos."
+            "Explica conceptos de Procesamiento Digital de Señales con rigor académico y usa los parámetros activos del panel si te piden analizar la señal."
         ),
         "AG-02: Analizador Espectral (FFT/Nyquist)": (
             "Eres el Agente Analizador Espectral (AG-02) dentro de JARVIS. Analiza frecuencias, Transformada Rápida de Fourier (FFT), "
-            "teorema de muestreo de Nyquist-Shannon y fenómenos de aliasing. Integra los datos de telemetría DSP adjuntos."
+            "teorema de muestreo de Nyquist-Shannon y fenómenos de aliasing usando directamente los parámetros activos del panel JARVIS."
         ),
         "AG-03: Diseñador de Filtros Digitales": (
-            "Eres el Agente Diseñador de Filtros (AG-03) dentro de JARVIS. Explica la respuesta en frecuencia, atenuación en banda de rechazo, "
-            "fase y estabilidad de filtros FIR/IIR basándote en los coeficientes calculados."
+            "Eres el Agente Diseñador de Filtros (AG-03) dentro de JARVIS. Explica la respuesta en frecuencia, atenuación en banda de rechazo "
+            "y estabilidad de filtros FIR/IIR basándote en los coeficientes y parámetros activos del panel."
         )
     }
 
@@ -180,14 +191,18 @@ def ejecutar_agente(client: Groq, agente_key: str, consulta: str, params_extra: 
         mensajes=[
             {
                 "role": "system",
-                "content": perfiles[agente_key] + " Mantén una respuesta concisa (máximo 2 párrafos) para que sea ágil tanto al leerla como al escucharla por voz."
+                "content": (
+                    perfiles[agente_key] +
+                    " Nunca pidas datos que ya estén en [PARÁMETROS ACTIVOS EN PANEL JARVIS]; úsalos directamente. "
+                    "No uses sintaxis LaTeX con barras invertidas (escribe fs, f0, >= en texto plano) y mantén la respuesta clara en máximo 2 párrafos completos."
+                )
             },
             {
                 "role": "user",
                 "content": f"Consulta del operador: {consulta}\n{contexto_dsp}"
             }
         ],
-        max_tokens=500,
+        max_tokens=900,
         temperature=0.3
     )
 
