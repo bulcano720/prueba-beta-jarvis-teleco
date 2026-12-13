@@ -32,35 +32,62 @@ CATALOGO_AGENTES = {
     }
 }
 
-def obtener_modelo_activo(client: Groq) -> str:
-    """Detecta automáticamente un modelo Llama activo en la API de Groq para evitar NotFoundError."""
+def consultar_llm_seguro(client: Groq, mensajes: list, max_tokens: int = 500, temperature: float = 0.3) -> str:
+    """
+    Ejecuta la petición de chat probando automáticamente los modelos activos en Groq
+    y descartando modelos de audio, embeddings o incompatibles.
+    """
     try:
-        modelos = [m.id for m in client.models.list().data]
-        preferidos = [
-            "llama-3.3-70b-versatile",
-            "llama3-70b-8192",
-            "llama3-8b-8192",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "qwen-qwq-32b",
-            "gemma2-9b-it"
-        ]
-        for p in preferidos:
-            if p in modelos:
-                return p
-        # Si ninguno de la lista está, toma el primer modelo de chat disponible (excluyendo whisper/tts)
-        for m in modelos:
-            if "whisper" not in m.lower() and "tts" not in m.lower() and "guard" not in m.lower():
-                return m
+        disponibles = [m.id for m in client.models.list().data]
     except Exception:
-        pass
-    return "llama-3.3-70b-versatile"
+        disponibles = []
+
+    # Filtrar solo modelos de lenguaje conversacional
+    excluidos = ("whisper", "tts", "guard", "embed", "rerank", "vision", "audio", "safeguard")
+    candidatos_api = [m for m in disponibles if not any(x in m.lower() for x in excluidos)]
+
+    # Priorizar modelos Llama / Qwen / Gemma / GPT-OSS conocidos
+    prioritarios = [
+        "llama-3.3-70b-versatile",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+        "meta-llama/llama-4-maverick-17b-128e-instruct",
+        "qwen/qwen3-32b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
+        "llama3-70b-8192",
+        "llama3-8b-8192",
+        "gemma2-9b-it"
+    ]
+    lista_ordenada = [m for m in prioritarios if m in candidatos_api] + [
+        m for m in candidatos_api if m not in prioritarios
+    ]
+
+    if not lista_ordenada:
+        lista_ordenada = prioritarios
+
+    ultimo_error = None
+    for modelo in lista_ordenada:
+        try:
+            res = client.chat.completions.create(
+                model=modelo,
+                messages=mensajes,
+                temperature=temperature,
+                max_tokens=max_tokens
+            )
+            contenido = res.choices[0].message.content
+            if contenido:
+                return contenido.strip()
+        except Exception as e:
+            ultimo_error = e
+            continue
+
+    raise RuntimeError(f"Ningún modelo de chat en Groq pudo responder. Último detalle: {ultimo_error}")
 
 # ==============================================================================
 # CAPA 2: ORQUESTADOR CENTRAL (ENRUTAMIENTO DE INTENCIÓN)
 # ==============================================================================
 def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
     """Clasifica la señal de entrada y decide qué agente especializado debe atenderla."""
-    modelo_chat = obtener_modelo_activo(client)
     prompt_router = (
         "Eres el módulo enrutador del núcleo JARVIS para Procesamiento Digital de Señales. "
         "Clasifica la consulta del usuario en EXACTAMENTE una de estas tres claves:\n"
@@ -69,16 +96,15 @@ def enrutar_intencion(client: Groq, texto_entrada: str) -> str:
         "- 'AG-01: Investigador PDS' -> para cualquier otra consulta teórica, definiciones, transformada Z, Laplace, cuantización o investigación general.\n"
         "Responde ÚNICAMENTE con el nombre exacto de la clave, sin texto adicional."
     )
-    res = client.chat.completions.create(
-        model=modelo_chat,
-        messages=[
+    seleccion = consultar_llm_seguro(
+        client,
+        mensajes=[
             {"role": "system", "content": prompt_router},
             {"role": "user", "content": texto_entrada}
         ],
-        temperature=0.0,
-        max_tokens=40
+        max_tokens=45,
+        temperature=0.0
     )
-    seleccion = res.choices[0].message.content.strip()
     for clave in CATALOGO_AGENTES:
         if clave in seleccion or seleccion in clave:
             return clave
@@ -93,7 +119,6 @@ def ejecutar_agente(client: Groq, agente_key: str, consulta: str, params_extra: 
     """
     params_extra = params_extra or {}
     datos_grafica = None
-    modelo_chat = obtener_modelo_activo(client)
 
     # --- Lógica DSP determinística de apoyo para AG-02 (Espectral) ---
     contexto_dsp = ""
@@ -150,9 +175,9 @@ def ejecutar_agente(client: Groq, agente_key: str, consulta: str, params_extra: 
         )
     }
 
-    respuesta_llm = client.chat.completions.create(
-        model=modelo_chat,
-        messages=[
+    texto_respuesta = consultar_llm_seguro(
+        client,
+        mensajes=[
             {
                 "role": "system",
                 "content": perfiles[agente_key] + " Mantén una respuesta concisa (máximo 2 párrafos) para que sea ágil tanto al leerla como al escucharla por voz."
@@ -162,12 +187,13 @@ def ejecutar_agente(client: Groq, agente_key: str, consulta: str, params_extra: 
                 "content": f"Consulta del operador: {consulta}\n{contexto_dsp}"
             }
         ],
+        max_tokens=500,
         temperature=0.3
     )
 
     return {
         "estado": "OK",
         "agente": agente_key,
-        "respuesta": respuesta_llm.choices[0].message.content,
+        "respuesta": texto_respuesta,
         "grafica": datos_grafica
     }
