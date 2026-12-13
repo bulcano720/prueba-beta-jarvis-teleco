@@ -15,7 +15,6 @@ from jarvis_core import CATALOGO_AGENTES, enrutar_intencion, ejecutar_agente
 # ==============================================================================
 st.set_page_config(page_title="JARVIS | Núcleo PDS 01N25", page_icon="🔵", layout="wide")
 
-# SVG animado: Mini-orbe pulsante idéntico al núcleo superior de JARVIS
 SVG_ORBE_JARVIS = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
   <defs>
@@ -37,20 +36,15 @@ SVG_ORBE_JARVIS = """
 </svg>
 """.strip()
 
-# SVG amigable: Operador / Ingeniero con diadema de telecomunicaciones
 SVG_OPERADOR = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
   <rect width="100" height="100" rx="50" fill="#0f172a"/>
   <circle cx="50" cy="50" r="46" fill="none" stroke="#38bdf8" stroke-width="2.5" opacity="0.7"/>
-  <!-- Arco de diadema -->
   <path d="M26 50 A24 24 0 0 1 74 50" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
-  <!-- Auriculares -->
   <rect x="20" y="44" width="8" height="16" rx="4" fill="#00f2fe"/>
   <rect x="72" y="44" width="8" height="16" rx="4" fill="#00f2fe"/>
-  <!-- Cabeza y hombros amigables -->
   <circle cx="50" cy="45" r="13" fill="#e2e8f0"/>
   <path d="M30 78 C30 64, 70 64, 70 78" fill="#38bdf8"/>
-  <!-- Micrófono de diadema -->
   <path d="M74 56 Q68 66 56 64" fill="none" stroke="#00f2fe" stroke-width="2.5" stroke-linecap="round"/>
 </svg>
 """.strip()
@@ -143,7 +137,6 @@ st.markdown("""
     50% { transform: scale(1.06); box-shadow: 0 0 40px #00f2fe, 0 0 65px #38bdf8; }
     100% { transform: scale(0.94); box-shadow: 0 0 15px #00f2fe; }
 }
-/* Estilizar las burbujas de chat y los avatares */
 [data-testid="stChatMessage"] {
     background-color: rgba(15, 23, 42, 0.65);
     border: 1px solid rgba(56, 189, 248, 0.25);
@@ -173,7 +166,7 @@ tab_consola, tab_catalogo, tab_metricas = st.tabs([
 ])
 
 # ==============================================================================
-# PESTAÑA 1: CONSOLA DE INTERACCIÓN DUAL
+# PESTAÑA 1: CONSOLA DE INTERACCIÓN DUAL (VOZ Y TEXTO INDEPENDIENTES)
 # ==============================================================================
 with tab_consola:
     col_voz, col_texto = st.columns([1, 2])
@@ -186,7 +179,13 @@ with tab_consola:
     canal_usado = None
     t_inicio = time.perf_counter()
 
-    if audio_in is not None:
+    # 1. Verificar primero si el usuario envió texto escrito (ya que es un evento de un solo turno)
+    if texto_in:
+        canal_usado = "Texto (Consola)"
+        entrada_procesada = texto_in.strip()
+
+    # 2. Si no hubo texto nuevo, verificar si entró una grabación de voz NUEVA
+    elif audio_in is not None:
         bytes_audio = audio_in.getvalue()
         hash_actual = hashlib.md5(bytes_audio).hexdigest()
         if hash_actual != st.session_state.ultimo_audio_hash:
@@ -199,9 +198,6 @@ with tab_consola:
                     language="es"
                 )
                 entrada_procesada = transcripcion.text.strip()
-    elif texto_in:
-        canal_usado = "Texto (Consola)"
-        entrada_procesada = texto_in.strip()
 
     if entrada_procesada:
         if simular_ruido or len(entrada_procesada) < 3:
@@ -248,7 +244,6 @@ with tab_consola:
         st.audio(st.session_state.audio_respuesta_bytes, format="audio/mp3", autoplay=True)
         st.session_state.audio_respuesta_bytes = None
 
-    # Renderizar historial con los avatares personalizados (Operador y Orbe Pulsante JARVIS)
     for msg in st.session_state.mensajes:
         avatar_actual = AVATAR_USUARIO if msg["role"] == "user" else AVATAR_JARVIS
         with st.chat_message(msg["role"], avatar=avatar_actual):
